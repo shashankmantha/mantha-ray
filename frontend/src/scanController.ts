@@ -63,8 +63,23 @@ export interface ScanControllerUi {
   resourceSelection(): ResourceSelection | null;
 }
 
+/** A scan container still running that no session here is following. */
+export interface UnwatchedScan {
+  name: string;
+  running_for?: string;
+}
+
+export interface ResumeOutcome {
+  /** True when the page attached to a scan and is following it again. */
+  rejoined: boolean;
+  /** Scans still running that cannot be followed from here. */
+  unwatched: UnwatchedScan[];
+}
+
 export interface ScanController {
   startScan(): Promise<void>;
+  /** Rejoin a scan already running on the host, if there is one. */
+  resumeScan(): Promise<ResumeOutcome>;
   cancelScan(): Promise<void>;
   /** Stop the active scan and keep a report of the finished work. */
   stopScan(): Promise<void>;
@@ -245,8 +260,59 @@ export function createScanController(
     }
   }
 
+  /**
+   * Pick up a scan that is already running.
+   *
+   * A scan runs on the host, not in the page, so reloading or reopening
+   * the window used to lose sight of one that was still going. Asking the
+   * host what is running lets the page attach to it as if it had started
+   * it.
+   */
+  async function resumeScan(): Promise<ResumeOutcome> {
+    if (getActiveScanId()) {
+      return { rejoined: true, unwatched: [] };
+    }
+    let state: ScanState | null = null;
+    let unwatched: UnwatchedScan[] = [];
+    try {
+      const found = await api<{
+        scan: ScanState | null;
+        unwatched?: UnwatchedScan[];
+      }>("/api/scans/active");
+      state = found.scan;
+      unwatched = found.unwatched ?? [];
+    } catch {
+      return { rejoined: false, unwatched: [] };
+    }
+    if (!state) {
+      return { rejoined: false, unwatched };
+    }
+    const sourcePath = state.source_directory ?? "";
+    const started = new Date(state.created_at ?? "");
+    const session: ScanSession = {
+      id: state.scan_id,
+      label: pathLabel(sourcePath),
+      sourcePath,
+      startedAt: Number.isNaN(started.valueOf()) ? new Date() : started,
+      state,
+      historical: false,
+      loaded: true,
+      caseId: null,
+      resultsDirectory: state.results_directory ?? "",
+      persistedStatus: null,
+    };
+    prependSession(session);
+    setActiveScanId(session.id);
+    setSelectedScanId(session.id);
+    ui.updateControlState();
+    void ui.selectSession(session.id);
+    schedulePoll(100);
+    return { rejoined: true, unwatched: [] };
+  }
+
   return {
     startScan,
+    resumeScan,
     cancelScan,
     stopScan,
     isServiceReady: () => serviceReady,

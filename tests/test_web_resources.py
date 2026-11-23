@@ -3,10 +3,13 @@ from __future__ import annotations
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
+from static_triage import settings
 from static_triage.host_scan import HostScanError
 from static_triage.resource_profiles import PRESETS, resolve_profile
+from static_triage.web.state import ACTIVE_STATES, WebScanState
 from static_triage.web_service import ScanService
 
 try:  # The HTTP tests need the web extra plus httpx.
@@ -214,6 +217,52 @@ class ApiResourceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
+    def test_settings_start_empty_and_survive_a_round_trip(self) -> None:
+        store = self.base / "settings.json"
+        with mock.patch(
+            "static_triage.web_api.load_settings",
+            lambda: settings.load_settings(store),
+        ), mock.patch(
+            "static_triage.web_api.save_settings",
+            lambda values: settings.save_settings(values, store),
+        ):
+            self.assertEqual(self.client.get("/api/settings").json()["settings"], {})
+
+            written = self.client.put(
+                "/api/settings",
+                json={"settings": {"mode": "custom", "customBase": "high"}},
+            )
+            self.assertEqual(written.status_code, 200)
+            self.assertEqual(written.json()["settings"]["customBase"], "high")
+
+            # A second panel saving its own key must not wipe the first.
+            self.client.put(
+                "/api/settings",
+                json={"settings": {"resultsDirectory": "/home/g/results"}},
+            )
+            stored = self.client.get("/api/settings").json()["settings"]
+            self.assertEqual(stored["customBase"], "high")
+            self.assertEqual(stored["resultsDirectory"], "/home/g/results")
+
+    def test_settings_reject_junk_without_failing(self) -> None:
+        store = self.base / "settings.json"
+        with mock.patch(
+            "static_triage.web_api.save_settings",
+            lambda values: settings.save_settings(values, store),
+        ):
+            response = self.client.put(
+                "/api/settings",
+                json={"settings": {"mode": "turbo", "evil": "x", "customBase": "high"}},
+            )
+            self.assertEqual(response.status_code, 200)
+            kept = response.json()["settings"]
+            self.assertEqual(kept, {"customBase": "high"})
+
+    def test_settings_need_a_session(self) -> None:
+        app = create_app(self.service, TOKEN, self.base / "static", ORIGIN)
+        with TestClient(app, base_url="http://127.0.0.1") as fresh:
+            self.assertEqual(fresh.get("/api/settings").status_code, 401)
+
     def test_config_includes_resource_options(self) -> None:
         body = self.client.get("/api/config").json()
         self.assertIn("default_results_directory", body)
@@ -309,3 +358,204 @@ class ApiResourceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+@unittest.skipIf(
+    TestClient is None,
+    "fastapi and httpx are required for API tests",
+)
+class ActiveScanTests(unittest.TestCase):
+    """A page that did not start a scan must still be able to find it."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.base = Path(self.temporary.name)
+        static = self.base / "static"
+        static.mkdir()
+        (static / "index.html").write_text("<!doctype html>")
+        self.controller = RecordingController()
+        self.service = ScanService(self.controller)
+        app = create_app(self.service, TOKEN, static, ORIGIN)
+        self.client = TestClient(app, base_url="http://127.0.0.1")
+        self.client.post(
+            "/api/session",
+            headers={"X-Mantha-Ray-Token": TOKEN, "Origin": ORIGIN},
+        )
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def active(self) -> dict | None:
+        response = self.client.get("/api/scans/active")
+        self.assertEqual(response.status_code, 200)
+        return response.json()["scan"]
+
+    def test_nothing_running_reports_nothing(self) -> None:
+        self.assertIsNone(self.active())
+
+    def test_the_route_is_not_mistaken_for_a_scan_id(self) -> None:
+        # "active" must match the route, not be captured as {scan_id}.
+        self.assertEqual(
+            self.client.get("/api/scans/scan-doesnotexist").status_code, 404
+        )
+        self.assertEqual(self.client.get("/api/scans/active").status_code, 200)
+
+    def test_a_running_scan_is_reported_with_what_a_page_needs(self) -> None:
+        state = WebScanState(
+            scan_id="scan-abc123",
+            source_directory="/home/g/games/DontStarve",
+            results_directory="/home/g/results",
+            state="running",
+        )
+        runtime = self.service._runtime
+        with runtime._lock:
+            runtime._scans[state.scan_id] = state
+            runtime._active_scan_id = state.scan_id
+
+        found = self.active()
+        assert found is not None
+        self.assertEqual(found["scan_id"], "scan-abc123")
+        self.assertEqual(found["state"], "running")
+        # Everything needed to rebuild the session in the page.
+        self.assertEqual(found["source_directory"], "/home/g/games/DontStarve")
+        self.assertEqual(found["results_directory"], "/home/g/results")
+        self.assertIn("created_at", found)
+
+    def test_a_finished_scan_is_not_offered_for_reconnection(self) -> None:
+        runtime = self.service._runtime
+        for finished in ("completed", "failed", "cancelled"):
+            state = WebScanState(
+                scan_id=f"scan-{finished}",
+                source_directory="/src",
+                results_directory="/out",
+                state=finished,
+            )
+            with runtime._lock:
+                runtime._scans[state.scan_id] = state
+                runtime._active_scan_id = state.scan_id
+            self.assertIsNone(self.active(), finished)
+
+    def test_every_active_state_is_offered(self) -> None:
+        runtime = self.service._runtime
+        for name in sorted(ACTIVE_STATES):
+            state = WebScanState(
+                scan_id=f"scan-{name}",
+                source_directory="/src",
+                results_directory="/out",
+                state=name,
+            )
+            with runtime._lock:
+                runtime._scans[state.scan_id] = state
+                runtime._active_scan_id = state.scan_id
+            found = self.active()
+            assert found is not None, name
+            self.assertEqual(found["state"], name)
+
+    def test_the_full_event_log_comes_back_not_just_new_events(self) -> None:
+        # A reconnecting page has nothing, so it must receive everything
+        # the server still holds.
+        state = WebScanState(
+            scan_id="scan-events",
+            source_directory="/src",
+            results_directory="/out",
+            state="running",
+        )
+        for number in range(5):
+            state.add_event(state.created_at, f"message {number}")
+        runtime = self.service._runtime
+        with runtime._lock:
+            runtime._scans[state.scan_id] = state
+            runtime._active_scan_id = state.scan_id
+
+        found = self.active()
+        assert found is not None
+        self.assertEqual(len(found["events"]), 5)
+        self.assertEqual(found["events"][0]["message"], "message 0")
+
+    def test_it_needs_a_session(self) -> None:
+        app = create_app(self.service, TOKEN, self.base / "static", ORIGIN)
+        with TestClient(app, base_url="http://127.0.0.1") as fresh:
+            self.assertEqual(fresh.get("/api/scans/active").status_code, 401)
+
+
+@unittest.skipIf(
+    TestClient is None,
+    "fastapi and httpx are required for API tests",
+)
+class UnwatchedScanTests(unittest.TestCase):
+    """A scan outlives the window, so one can be running with nobody watching."""
+
+    class Controller(RecordingController):
+        def __init__(self, scans=(), raises=None) -> None:
+            super().__init__()
+            self._scans = list(scans)
+            self._raises = raises
+
+        def running_scans(self):
+            if self._raises is not None:
+                raise self._raises
+            return self._scans
+
+    def build(self, controller) -> TestClient:
+        base = Path(self.temporary.name)
+        static = base / "static"
+        static.mkdir(exist_ok=True)
+        (static / "index.html").write_text("<!doctype html>")
+        self.service = ScanService(controller)
+        client = TestClient(
+            create_app(self.service, TOKEN, static, ORIGIN),
+            base_url="http://127.0.0.1",
+        )
+        client.post(
+            "/api/session",
+            headers={"X-Mantha-Ray-Token": TOKEN, "Origin": ORIGIN},
+        )
+        return client
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def test_an_orphaned_container_is_reported(self) -> None:
+        client = self.build(self.Controller([
+            {"name": "static-triage-gui-abc123", "running_for": "2 hours ago"},
+        ]))
+        body = client.get("/api/scans/active").json()
+        self.assertIsNone(body["scan"])
+        self.assertEqual(body["unwatched"][0]["name"], "static-triage-gui-abc123")
+
+    def test_nothing_running_reports_an_empty_list(self) -> None:
+        client = self.build(self.Controller([]))
+        self.assertEqual(client.get("/api/scans/active").json()["unwatched"], [])
+
+    def test_a_followed_scan_suppresses_the_orphan_list(self) -> None:
+        # The scan this page can rejoin is the one to show; listing it twice
+        # would read as two scans running.
+        client = self.build(self.Controller([
+            {"name": "static-triage-gui-abc123", "running_for": "1 hour ago"},
+        ]))
+        state = WebScanState(
+            scan_id="scan-live",
+            source_directory="/src",
+            results_directory="/out",
+            state="running",
+        )
+        runtime = self.service._runtime
+        with runtime._lock:
+            runtime._scans[state.scan_id] = state
+            runtime._active_scan_id = state.scan_id
+        body = client.get("/api/scans/active").json()
+        self.assertEqual(body["scan"]["scan_id"], "scan-live")
+        self.assertEqual(body["unwatched"], [])
+
+    def test_a_broken_engine_does_not_fail_the_request(self) -> None:
+        # Docker missing or wedged must not stop the page from loading.
+        client = self.build(self.Controller(raises=OSError("no docker")))
+        response = client.get("/api/scans/active")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["unwatched"], [])
+
+    def test_a_controller_without_the_probe_is_tolerated(self) -> None:
+        client = self.build(RecordingController())
+        self.assertEqual(client.get("/api/scans/active").json()["unwatched"], [])

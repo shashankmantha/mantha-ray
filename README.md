@@ -71,6 +71,19 @@ flowchart TB
 
 capa describes what code *can* do, not what it's for, and games do much of what malware does: they read raw keyboard input, check for debuggers, take screenshots, record from the microphone for voice chat, read the CPU name from the registry, download updates and run JIT-compiled code. A few capa rules are also broader than their names suggest (for example "schedule task via at" matches any program containing the letters "at" and a time-like string). So Mantha Ray judges each file on its own, never adds capabilities up across a folder, and treats those routine capabilities as context only. A file is flagged as **Suspicious Capabilities** only for a combination in that one file (or one of a short list of rules legitimate software doesn't need). `summary.sh` lists each flagged file with the capabilities behind it, and applies the current rules to older cases too.
 
+### Why a file was flagged
+
+The summary says what happened; `scripts/explain.sh` says why, in enough detail to disagree with it:
+
+```
+cd <case folder> && ~/malware-scanner/scripts/explain.sh
+~/malware-scanner/scripts/explain.sh bin/dontstarve_steam.exe
+```
+
+With no file it names what drove the verdict and lists the files worth opening. With a file it prints every capa rule and its score, marks which are treated as routine, shows exactly which rules combined to raise the file, and adds any YARA or ClamAV hit, the signature, the strings worth a look, and whatever the scan could not finish.
+
+This matters because a capa verdict rests on a *combination*, not on any one capability. Several rules that look alarming alone are routine in ordinary software, and the only way to tell a real finding from a false alarm is to see which exact rules fired.
+
 ### Scanning only some files
 
 A full scan shares one time budget across everything, so a big file can run out of time while the rest finish. `scripts/rescan.sh` scans only the files you name, and because nothing else is competing, each one gets the whole stage budget and the whole memory budget:
@@ -161,6 +174,16 @@ mantha-ray packs update
 | Custom | any preset with your own limits | | | |
 
 Big game folders need High: on Balanced, capa doesn't reach every program in a multi-gigabyte game within its hour. Whatever isn't reached is reported as a gap.
+
+### Settings that stick
+
+The desktop window shows the UI in private mode, so the page's own storage is thrown away when the window closes. Anything meant to be remembered — the resource profile, a custom profile's base and values, the results folder — is kept on the host instead, at `~/.local/share/mantha-ray/settings.json`, and read back through the API at startup. Settings are merged rather than replaced, so one part of the page saving its own cannot wipe another's, and anything unrecognised is dropped rather than stored.
+
+### Picking a scan back up
+
+A scan runs on the host, not in the page, so closing or reloading the window does not stop it. On opening, the app asks the host what is running and attaches to it again, with the stages, queues and verdict it had reached. Messages logged before the window opened are not replayed — the server keeps only the most recent ones.
+
+If the scan outlived the process that started it, as happens when the window crashes, there is nothing left to attach to: its progress went to a process that is gone. The app says so and names the container, and the scan still writes its report to the results folder when it finishes. To end one early and keep the work done so far, use `./scripts/stop-scan.sh`.
 
 ### Stopping a scan
 

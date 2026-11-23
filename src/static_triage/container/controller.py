@@ -43,6 +43,13 @@ STOP_GRACE_SECONDS = 180
 # and there is nothing worth saving: a stop becomes a cancel.
 STOP_MIN_RUNTIME_SECONDS = 15
 
+# Scan containers are named with this prefix. A scan outlives the process
+# that started it, so after a crash one can still be running with nobody
+# watching it.
+SCAN_NAME_PREFIX = "static-triage-"
+MAX_LISTED_SCANS = 20
+LIST_TIMEOUT_SECONDS = 10
+
 
 def _prepare_cache(
     results_directory: Path,
@@ -131,6 +138,53 @@ class DockerScanController:
             )
 
         return engine_path
+
+    def running_scans(self) -> list[dict[str, str]]:
+        """Scan containers running now, including ones this process did not
+        start.
+
+        A scan survives the window that launched it, so after a crash the
+        work carries on with nothing watching. Listing them lets the app say
+        so instead of looking idle.
+        """
+
+        try:
+            engine_path = self._resolve_engine()
+            listing = subprocess.run(
+                [
+                    engine_path,
+                    "ps",
+                    "--filter",
+                    f"name=^{SCAN_NAME_PREFIX}",
+                    "--format",
+                    "{{.Names}}\t{{.RunningFor}}",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=LIST_TIMEOUT_SECONDS,
+            )
+        except (HostScanError, OSError, subprocess.SubprocessError):
+            return []
+
+        if listing.returncode != 0:
+            return []
+
+        with self._lock:
+            ours = self._container_name
+
+        found: list[dict[str, str]] = []
+        for line in (listing.stdout or "").splitlines():
+            name, _, age = line.partition("\t")
+            name = name.strip()
+            if not name or name == ours:
+                continue
+            if not name.startswith(SCAN_NAME_PREFIX):
+                continue
+            found.append({"name": name[:64], "running_for": age.strip()[:64]})
+            if len(found) >= MAX_LISTED_SCANS:
+                break
+        return found
 
     def preflight(self) -> str:
         """Confirm Docker and the worker image are available."""

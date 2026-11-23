@@ -378,6 +378,27 @@ class ScanService:
 
         return self._runtime.get(scan_id, since, queues_since)
 
+    def active_scan(self) -> dict[str, Any] | None:
+        """The scan still running, if any, so a reloaded page can rejoin it."""
+
+        return self._runtime.active()
+
+    def unwatched_scans(self) -> list[dict[str, str]]:
+        """Scan containers nothing in this process is following.
+
+        A scan outlives the window that started it, so one can still be
+        running after a crash. These cannot be rejoined — their progress
+        went to a process that is gone — but they do still write a report.
+        """
+
+        probe = getattr(self.controller, "running_scans", None)
+        if probe is None:
+            return []
+        try:
+            return probe()
+        except Exception:
+            return []
+
     def stop(
         self,
         scan_id: str,

@@ -55,12 +55,18 @@ export function setServiceBadge(
 
 export function showError(message: string): void {
   fatalAlert.textContent = message;
-  fatalAlert.classList.remove("d-none");
+  fatalAlert.className = "alert alert-danger";
+}
+
+/** Something worth saying that is not a failure. */
+export function showNotice(message: string): void {
+  fatalAlert.textContent = message;
+  fatalAlert.className = "alert alert-info";
 }
 
 export function clearError(): void {
   fatalAlert.textContent = "";
-  fatalAlert.classList.add("d-none");
+  fatalAlert.className = "alert alert-danger d-none";
 }
 
 export function statusText(session: ScanSession): string {

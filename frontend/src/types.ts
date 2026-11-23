@@ -113,6 +113,11 @@ export interface StageQueue {
 
 export interface ScanState {
   scan_id: string;
+  // Present on every scan the server reports; needed to rebuild a session
+  // for a scan this page did not start.
+  source_directory?: string;
+  results_directory?: string;
+  created_at?: string;
   state: string;
   message: string;
   events: ScanEvent[];

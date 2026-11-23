@@ -3,6 +3,7 @@
 // catches obvious mistakes early, then asks the server to validate.
 
 import { api } from "../api";
+import { updateSettings } from "../settings";
 import type {
   ResourceFieldSpec,
   ResourceOptions,
@@ -14,7 +15,7 @@ import type {
 import { element } from "./elements";
 
 const CUSTOM = "custom";
-const STORAGE_KEY = "mantha-ray.resources.v1";
+
 const VALIDATE_DELAY_MS = 250;
 
 interface DisplayField {
@@ -247,21 +248,11 @@ export function describeResources(record: unknown): string | null {
 
 // --------------------------------------------------------------- storage
 
-function loadSaved(): void {
+function applySaved(saved: Record<string, unknown>): void {
   if (!options) {
     return;
   }
-  let raw: string | null = null;
   try {
-    raw = window.localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return;
-  }
-  if (!raw) {
-    return;
-  }
-  try {
-    const saved = JSON.parse(raw) as Record<string, unknown>;
     const presets = options.catalog.presets;
     if (typeof saved.customBase === "string" && saved.customBase in presets) {
       customBase = saved.customBase;
@@ -290,15 +281,10 @@ function loadSaved(): void {
   }
 }
 
+// Kept on the host: the window shows this page in private mode, so its own
+// storage is discarded when it closes.
 function save(): void {
-  try {
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ mode, customBase, customValues }),
-    );
-  } catch {
-    // Storage may be unavailable; settings simply aren't remembered.
-  }
+  updateSettings({ mode, customBase, customValues });
 }
 
 // ------------------------------------------------------------- selection
@@ -680,7 +666,10 @@ function selectMode(name: string): void {
 }
 
 /** Build the picker once the server's options have loaded. */
-export function configureResourcePanel(loaded: ResourceOptions): void {
+export function configureResourcePanel(
+  loaded: ResourceOptions,
+  saved: Record<string, unknown> = {},
+): void {
   options = loaded;
   const presets = loaded.catalog.presets;
   const fallback = loaded.catalog.default in presets
@@ -689,7 +678,7 @@ export function configureResourcePanel(loaded: ResourceOptions): void {
   mode = fallback;
   customBase = fallback;
   customValues = { ...presets[fallback] };
-  loadSaved();
+  applySaved(saved);
   renderPresets();
   renderCustomForm();
   // Re-check restored custom values against the current bounds.

@@ -2,6 +2,7 @@ import "bootstrap/dist/css/bootstrap.min.css";
 import "./styles.css";
 
 import { api } from "./api";
+import { flushSettings, loadSettings, updateSettings } from "./settings";
 import { loadHistory, openCase, selectSession } from "./history";
 import { configureRulePacks, loadRulePacks } from "./ui/rulePacks";
 import { createScanController } from "./scanController";
@@ -35,7 +36,7 @@ import {
   showError,
   showSetup,
   updateControlState,
-} from "./ui/shell";
+  showNotice,} from "./ui/shell";
 
 const scanController = createScanController({
   sourcePath: () => sourceInput.value,
@@ -81,10 +82,20 @@ async function loadConfiguration(): Promise<void> {
     default_results_directory: string;
     resource_profiles?: ResourceOptions;
   }>("/api/config");
-  resultsInput.value = config.default_results_directory;
+  // Settings live on the host: the window runs the page in private mode,
+  // so anything the page stores itself is lost when it closes.
+  const saved = await loadSettings();
+  const results = saved.resultsDirectory;
+  resultsInput.value = typeof results === "string" && results
+    ? results
+    : config.default_results_directory;
   if (config.resource_profiles) {
-    configureResourcePanel(config.resource_profiles);
+    configureResourcePanel(config.resource_profiles, saved);
   }
+  resultsInput.addEventListener("change", () => {
+    updateSettings({ resultsDirectory: resultsInput.value });
+  });
+  window.addEventListener("pagehide", flushSettings);
 }
 
 async function checkHealth(): Promise<void> {
@@ -189,6 +200,30 @@ async function initialize(): Promise<void> {
       );
     }
     await checkHealth();
+    // A scan runs on the host, so one may still be going from before this
+    // page loaded — after a reload, or after the window was closed and
+    // reopened. Pick it back up rather than leaving it invisible.
+    const resumed = await scanController.resumeScan();
+    if (resumed.rejoined) {
+      showNotice(
+        "Picked up a scan that was already running. "
+        + "Messages from before this window opened are not shown.",
+      );
+    } else if (resumed.unwatched.length > 0) {
+      // The scan outlived whatever started it, so its progress went to a
+      // process that is gone. It still writes its report when it finishes.
+      const names = resumed.unwatched
+        .map((scan) => scan.running_for
+          ? `${scan.name} (started ${scan.running_for})`
+          : scan.name)
+        .join(", ");
+      showNotice(
+        `A scan is still running that this window cannot follow: ${names}. `
+        + "It will still save its report to the results folder when it "
+        + "finishes. To end it early and keep the work done so far, run "
+        + "./scripts/stop-scan.sh in a terminal.",
+      );
+    }
   } catch (error) {
     setServiceBadge("Session unavailable", "danger");
     showError(

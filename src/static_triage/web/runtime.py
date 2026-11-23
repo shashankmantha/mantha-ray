@@ -108,6 +108,23 @@ class ScanRuntime:
 
         return self.get(scan_id)
 
+    def active(self) -> dict[str, Any] | None:
+        """The scan still running, if there is one.
+
+        The page cannot follow a scan it did not start, so after a reload —
+        or after the window was closed and reopened while the server kept
+        running — this is how it finds its way back to one.
+        """
+
+        with self._lock:
+            scan_id = self._active_scan_id
+            if scan_id is None:
+                return None
+            state = self._scans.get(scan_id)
+            if state is None or state.state not in ACTIVE_STATES:
+                return None
+            return state.to_dict()
+
     def get(
         self,
         scan_id: str,

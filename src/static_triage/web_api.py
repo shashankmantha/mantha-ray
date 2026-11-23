@@ -29,6 +29,7 @@ from .desktop_dialogs import (
     open_directory,
 )
 from .host_scan import HostScanError
+from .settings import load_settings, save_settings
 from .web_service import ScanService
 
 
@@ -42,6 +43,12 @@ class DirectoryDialogRequest(BaseModel):
         default=None,
         max_length=4096,
     )
+
+
+class StoredSettings(BaseModel):
+    # Raw JSON again: the settings module does the checking, so Pydantic
+    # must not quietly coerce anything on the way in.
+    settings: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResourceSelection(BaseModel):
@@ -288,6 +295,33 @@ def create_app(
             "resource_profiles": resource_options,
         }
 
+    # The window runs the page in private mode, so its own storage does not
+    # survive being closed. Settings the user expects to stick live here.
+    @app.get("/api/settings")
+    async def read_settings(
+        _: Annotated[
+            None,
+            Depends(require_session),
+        ],
+    ) -> dict[str, object]:
+        return {
+            "settings": await asyncio.to_thread(load_settings),
+        }
+
+    @app.put("/api/settings")
+    async def write_settings(
+        payload: StoredSettings,
+        _: Annotated[
+            None,
+            Depends(require_session),
+        ],
+    ) -> dict[str, object]:
+        try:
+            kept = await asyncio.to_thread(save_settings, payload.settings)
+        except ValueError as exc:
+            raise api_error(HostScanError(str(exc))) from exc
+        return {"settings": kept}
+
     @app.post("/api/resource-profiles/validate")
     async def validate_resource_profile(
         payload: ResourceSelection,
@@ -401,6 +435,24 @@ def create_app(
 
         except HostScanError as exc:
             raise api_error(exc) from exc
+
+    # Declared before /api/scans/{scan_id} so "active" is matched as a
+    # route rather than captured as a scan id.
+    @app.get("/api/scans/active")
+    async def active_scan(
+        _: Annotated[
+            None,
+            Depends(require_session),
+        ],
+    ) -> dict[str, object]:
+        scan = await asyncio.to_thread(service.active_scan)
+        # Only worth looking when nothing here is already following a scan.
+        unwatched = (
+            []
+            if scan is not None
+            else await asyncio.to_thread(service.unwatched_scans)
+        )
+        return {"scan": scan, "unwatched": unwatched}
 
     @app.get("/api/scans/{scan_id}")
     async def scan_status(

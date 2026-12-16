@@ -9,6 +9,9 @@ from types import SimpleNamespace
 from static_triage.capa import CapaBatchResult, CapaBatchStatus, CapaCapability, CapaResult, CapaStatus
 from static_triage.capa_risk import (
     RISK_POLICY_VERSION,
+    ROUTINE_DEFAULT_REASON,
+    ROUTINE_REASONS,
+    ROUTINE_RULES,
     assess_capability,
     capability_groups,
     find_combinations,
@@ -228,6 +231,39 @@ class PrevalencePolicyTests(unittest.TestCase):
 
     def test_prevalent_rules_do_not_hide_a_real_combination(self) -> None:
         self.assertEqual(ids(find_combinations(PREVALENT + KEYLOGGER)), ["spying-and-network"])
+
+
+class RoutineReasonTests(unittest.TestCase):
+    def test_measured_rules_cite_their_prevalence(self) -> None:
+        for (name, namespace, _), share in zip(PREVALENT, ("53.3%", "23.3%", "18.6%")):
+            with self.subTest(name=name):
+                reason = assess_capability(name, namespace, 1).reason
+                self.assertIn(share, reason)
+                self.assertIn("win-system", reason)
+                self.assertNotIn("games", reason)
+                self.assertNotEqual(reason, ROUTINE_DEFAULT_REASON)
+
+    def test_game_derived_rules_keep_the_games_reason(self) -> None:
+        # Policy 2, policy 3, and a prefix rule.
+        for name, namespace in [
+            ("capture screenshot", "collection/screenshot"),
+            ("hijack thread execution", "host-interaction/process/inject"),
+            ("reference anti-VM strings targeting VMWare", "anti-analysis/anti-vm/vm-detection"),
+        ]:
+            with self.subTest(name=name):
+                risk = assess_capability(name, namespace, 1)
+                self.assertEqual(risk.score, 1)
+                self.assertEqual(risk.reason, ROUTINE_DEFAULT_REASON)
+
+    def test_every_reason_belongs_to_a_routine_rule(self) -> None:
+        # A misspelt key would never be looked up; catch it here.
+        self.assertLessEqual(set(ROUTINE_REASONS), ROUTINE_RULES)
+
+    def test_reason_is_in_the_report_dict(self) -> None:
+        result = capa_result("x.dll", PREVALENT[:1] + [GAME[3]])
+        reasons = [c["risk"]["reason"] for c in result.to_dict()["capabilities"]]
+        self.assertIn("53.3%", reasons[0])
+        self.assertEqual(reasons[1], ROUTINE_DEFAULT_REASON)
 
 
 if __name__ == "__main__":

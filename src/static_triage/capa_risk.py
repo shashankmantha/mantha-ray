@@ -84,6 +84,35 @@ def is_routine(name: str) -> bool:
     normalized = name.casefold().strip()
     return normalized in ROUTINE_RULES or normalized.startswith(ROUTINE_RULE_PREFIXES)
 
+
+# Why a routine rule scores 1, shown as the capability's reason in reports.
+# The policy 2 and 3 entries (and the prefix rules) were judged from games and
+# share ROUTINE_DEFAULT_REASON. Entries routine for a different reason say so
+# here, so a report never credits games with evidence that came from
+# elsewhere. Every key must also be in ROUTINE_RULES.
+ROUTINE_DEFAULT_REASON = (
+    "Routine in games, engines and media libraries (input handling, "
+    "JIT memory, screenshots, CPU detection); context only."
+)
+_WIN_SYSTEM = "of clean Windows 11 system binaries (win-system corpus, 463 files, 2026-12-15)"
+ROUTINE_REASONS = {
+    "check for time delay via gettickcount": (
+        f"Routine by measured prevalence: found in 53.3% {_WIN_SYSTEM}; context only."
+    ),
+    "get system information on windows": (
+        f"Routine by measured prevalence: found in 23.3% {_WIN_SYSTEM}; context only."
+    ),
+    "create process on windows": (
+        f"Routine by measured prevalence: found in 18.6% {_WIN_SYSTEM}; context only."
+    ),
+}
+
+
+def routine_reason(name: str) -> str:
+    """The reason a routine rule is routine; the games reason unless stated."""
+
+    return ROUTINE_REASONS.get(name.casefold().strip(), ROUTINE_DEFAULT_REASON)
+
 # Rules legitimate software essentially never needs: each alone is enough.
 STRONG_SINGLE_RULES = frozenset({
     "delete volume shadow copies",
@@ -486,10 +515,7 @@ def assess_capability(
     if is_routine(normalized_name):
         base_score = 1
         policy = "routine-in-legitimate-software"
-        reason = (
-            "Routine in games, engines and media libraries (input handling, "
-            "JIT memory, screenshots, CPU detection); context only."
-        )
+        reason = routine_reason(normalized_name)
     elif normalized_name in STRONG_SINGLE_RULES:
         base_score = 10
         policy = "strong-indicator"

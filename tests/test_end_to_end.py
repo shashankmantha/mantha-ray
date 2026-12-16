@@ -14,6 +14,7 @@ from static_triage.clamav import (
     ClamAVResult,
     ClamAVStatus,
 )
+from static_triage.capa_risk import ROUTINE_DEFAULT_REASON
 from static_triage.config import ScanConfig
 from static_triage.models import ToolInfo
 from static_triage.scanner import run_inventory_scan
@@ -507,6 +508,103 @@ class EndToEndTests(unittest.TestCase):
                     / "stderr.txt"
                 ).is_file()
             )
+
+
+    def test_routine_reasons_reach_the_reports(
+        self,
+    ) -> None:
+        # A measured routine rule and a game-derived one, through a real
+        # scan into report.json and report.md.
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            sample = base / "staging" / "sample"
+            sample.mkdir(parents=True)
+
+            # Safe synthetic PE header. It is never executed.
+            payload = bytearray(256)
+            payload[0:2] = b"MZ"
+            payload[0x3C:0x40] = (128).to_bytes(4, "little")
+            payload[128:132] = b"PE\x00\x00"
+            payload[150:152] = (0x0002).to_bytes(2, "little")
+            (sample / "program.exe").write_bytes(bytes(payload))
+
+            capa_tool = ToolInfo(
+                name="capa",
+                executable="/usr/local/bin/capa",
+                available=True,
+                version="capa test version",
+                error=None,
+            )
+            capa_file_result = CapaResult(
+                status=CapaStatus.COMPLETED,
+                complete=True,
+                relative_path="program.exe",
+                return_code=0,
+                capabilities=(
+                    CapaCapability(
+                        name="check for time delay via GetTickCount",
+                        namespace="anti-analysis/anti-debugging/debugger-detection",
+                        match_count=1,
+                        attack_ids=("T1622",),
+                        mbc_ids=(),
+                    ),
+                    CapaCapability(
+                        name="capture screenshot",
+                        namespace="collection/screenshot",
+                        match_count=1,
+                        attack_ids=("T1113",),
+                        mbc_ids=(),
+                    ),
+                ),
+                timed_out=False,
+                output_truncated=False,
+                duration_seconds=0.25,
+                stdout=json.dumps({"meta": {"version": "test"}, "rules": {}}),
+                stderr="",
+                error=None,
+            )
+            capa_batch_result = CapaBatchResult(
+                status=CapaBatchStatus.COMPLETED,
+                complete=True,
+                eligible_files=1,
+                attempted_files=1,
+                skipped_due_to_limit=0,
+                skipped_due_to_timeout=0,
+                results=(capa_file_result,),
+                duration_seconds=0.25,
+                error=None,
+            )
+
+            with patch(
+                "static_triage.scanner.inspect_tools",
+                return_value=[capa_tool],
+            ), patch(
+                "static_triage.scanner.run_capa_batch",
+                return_value=capa_batch_result,
+            ):
+                result = run_inventory_scan(
+                    "sample",
+                    ScanConfig(
+                        staging_root=base / "staging",
+                        results_root=base / "results",
+                    ),
+                )
+
+            report = json.loads(
+                (result.case_directory / "report.json").read_text(encoding="utf-8")
+            )
+            reasons = {
+                capability["name"]: capability["risk"]["reason"]
+                for capability in report["analyzers"]["capa"]["results"][0]["capabilities"]
+            }
+            measured = reasons["check for time delay via GetTickCount"]
+            self.assertIn("53.3%", measured)
+            self.assertNotIn("games", measured)
+            self.assertEqual(reasons["capture screenshot"], ROUTINE_DEFAULT_REASON)
+
+            markdown = (result.case_directory / "report.md").read_text(encoding="utf-8")
+            self.assertIn(f"  - Why: {measured}", markdown)
+            self.assertIn(f"  - Why: {ROUTINE_DEFAULT_REASON}", markdown)
 
 
 if __name__ == "__main__":

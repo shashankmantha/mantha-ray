@@ -7,14 +7,29 @@ from enum import StrEnum
 from typing import Iterable
 
 
-RISK_POLICY_VERSION = "3"
+RISK_POLICY_VERSION = "4"
 REVIEW_SCORE = 6
 HIGH_CONCERN_SCORE = 10
 MAX_TOTAL_SCORE = 100
 
-# capa rules that sound alarming but are routine in games, engines and media
-# libraries. They never count towards a suspicious combination and only add
-# context to a file's score.
+# capa rules that sound alarming but are routine in legitimate software. They
+# score 1, never count towards a suspicious combination and only add context
+# to a file's score.
+#
+# Two kinds of entry, from two different bases:
+#
+# * Policies 2 and 3 were hand-picked from game samples and encode *game*
+#   behaviour. They are stratum-specific: measured against clean Windows
+#   system binaries (win-system stratum, 2026-12-15) most are rare or absent
+#   there (schedule task via at, hijack thread execution and capture
+#   screenshot 0%; open clipboard 1.3%; log keystrokes via polling and
+#   allocate or change RWX memory 4.1%). They are applied globally anyway.
+#   Making this list stratum-aware means the scan has to know what it is
+#   scanning; that is deferred until the applications stratum has been
+#   measured, since it settles whether the split is needed at all.
+# * Policy 4 entries are derived from measured prevalence: the share of clean
+#   win-system binaries (463 that produced at least one capability) in which
+#   the rule fired.
 ROUTINE_RULES = frozenset({
     # Any JIT (LuaJIT, Mono, .NET) or game engine manages its own memory.
     "allocate or change rwx memory",
@@ -47,6 +62,16 @@ ROUTINE_RULES = frozenset({
     # audio threads do this in their own process. Real cross-process
     # injection is covered by the other inject rules.
     "hijack thread execution",
+    # Policy 4, from measured win-system prevalence (2026-12-15).
+    # Was 7 via the anti-analysis namespace; in 53.3% of clean system binaries.
+    "check for time delay via gettickcount",
+    # Was 4; in 23.3% of clean system binaries.
+    "get system information on windows",
+    # Was 4-5; in 18.6% of clean system binaries.
+    "create process on windows",
+    # Deliberately NOT routine: "check for time delay via QueryPerformanceCounter"
+    # is the same kind of check but fires in only 5.6% of clean system
+    # binaries. Routine follows what is measured, not what looks similar.
 })
 
 # Rule-name prefixes treated the same way. String-only anti-VM rules match the

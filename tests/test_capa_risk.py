@@ -7,7 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from static_triage.capa import CapaBatchResult, CapaBatchStatus, CapaCapability, CapaResult, CapaStatus
-from static_triage.capa_risk import capability_groups, find_combinations
+from static_triage.capa_risk import (
+    RISK_POLICY_VERSION,
+    assess_capability,
+    capability_groups,
+    find_combinations,
+    is_routine,
+    summarize_risk,
+)
 from static_triage.case_summary import capa_combination_lines
 from static_triage.clamav import ClamAVStatus
 from static_triage.models import OverallStatus
@@ -175,7 +182,52 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("log keystrokes via application hook, send data on socket", text)
         self.assertNotIn("game.exe", text)
         self.assertEqual(capa_combination_lines({"results": [data["results"][0]]}),
-                         ["capa combinations: none (policy 3)"])
+                         ["capa combinations: none (policy 4)"])
+
+
+# Policy 4: routine because measured win-system prevalence says so (2026-12-15).
+PREVALENT = [
+    ("check for time delay via GetTickCount", "anti-analysis/anti-debugging/debugger-detection",
+     ["T1622"]),
+    ("get system information on Windows", "host-interaction/os/info", ["T1082"]),
+    ("create process on Windows", "host-interaction/process/create", []),
+]
+QPC = ("check for time delay via QueryPerformanceCounter",
+       "anti-analysis/anti-debugging/debugger-detection", ["T1622"])
+
+
+class PrevalencePolicyTests(unittest.TestCase):
+    def test_policy_version(self) -> None:
+        self.assertEqual(RISK_POLICY_VERSION, "4")
+
+    def test_prevalent_rules_are_routine(self) -> None:
+        for name, namespace, attack in PREVALENT:
+            with self.subTest(name=name):
+                self.assertTrue(is_routine(name))
+                # Repeated matches add nothing to a score-1 rule.
+                risk = assess_capability(name, namespace, 3)
+                self.assertEqual(risk.score, 1)
+                self.assertEqual(risk.policy, "routine-in-legitimate-software")
+                self.assertEqual(capability_groups(name, namespace, attack), frozenset())
+
+    def test_gettickcount_alone_no_longer_needs_review(self) -> None:
+        # Under policy 3 this one rule scored 7, enough for review by itself.
+        risks = [assess_capability(name, namespace, 1) for name, namespace, _ in PREVALENT]
+        summary = summarize_risk(risks, find_combinations(PREVALENT))
+        self.assertEqual(summary.score, 3)
+        self.assertFalse(summary.review_required)
+
+    def test_query_performance_counter_still_scores_7(self) -> None:
+        name, namespace, attack = QPC
+        self.assertFalse(is_routine(name))
+        risk = assess_capability(name, namespace, 1)
+        self.assertEqual(risk.score, 7)
+        self.assertEqual(risk.policy, "adversary-control")
+        # Same namespace as GetTickCount; only measured prevalence separates them.
+        self.assertEqual(assess_capability(*PREVALENT[0][:2], 1).score, 1)
+
+    def test_prevalent_rules_do_not_hide_a_real_combination(self) -> None:
+        self.assertEqual(ids(find_combinations(PREVALENT + KEYLOGGER)), ["spying-and-network"])
 
 
 if __name__ == "__main__":
